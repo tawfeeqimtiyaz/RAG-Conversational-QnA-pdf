@@ -31,7 +31,9 @@ embeddings=load_embeddings()
 
 
 def build_vectorstore(uploaded_files):
+    """Returns (vectorstore or None, list of file names that had no readable text)."""
     documents=[]
+    skipped=[]
     for uploaded_file in uploaded_files:
         # Each upload gets its own temp file, which is removed right after loading
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
@@ -39,19 +41,28 @@ def build_vectorstore(uploaded_files):
             tmp_path=tmp.name
         try:
             docs=PyPDFLoader(tmp_path).load()
+        except Exception:
+            docs=[]  # corrupted or password-protected PDF
         finally:
             os.remove(tmp_path)
+        # Scanned/image-only PDFs have no text layer, so nothing can be extracted
+        docs=[d for d in docs if d.page_content.strip()]
+        if not docs:
+            skipped.append(uploaded_file.name)
         documents.extend(docs)
 
     # Chunks sized to fit all-MiniLM-L6-v2's ~256-token input limit
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
     splits = text_splitter.split_documents(documents)
+    if not splits:
+        return None, skipped
     # Unique collection name so uploads never mix with older ones or other sessions
-    return Chroma.from_documents(
+    vectorstore=Chroma.from_documents(
         documents=splits,
         embedding=embeddings,
         collection_name=f"pdfs_{uuid.uuid4().hex}",
     )
+    return vectorstore, skipped
 
 
 ## set up Streamlit 
@@ -83,8 +94,19 @@ if api_key:
             if old_vectorstore is not None:
                 old_vectorstore.delete_collection()
             with st.spinner("Processing PDFs..."):
-                st.session_state.vectorstore=build_vectorstore(uploaded_files)
+                vectorstore, skipped=build_vectorstore(uploaded_files)
+            st.session_state.vectorstore=vectorstore
+            st.session_state.skipped_files=skipped
             st.session_state.files_key=files_key
+
+        if st.session_state.skipped_files:
+            st.warning(
+                "No readable text found in: " + ", ".join(st.session_state.skipped_files)
+                + ". These look like scanned/image PDFs (or are protected/corrupted) and were skipped."
+            )
+        if st.session_state.vectorstore is None:
+            st.error("None of the uploaded PDFs contain extractable text. Please upload a text-based PDF.")
+            st.stop()
         retriever = st.session_state.vectorstore.as_retriever()
 
         contextualize_q_system_prompt=(
