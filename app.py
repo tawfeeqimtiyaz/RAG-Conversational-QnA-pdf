@@ -11,14 +11,47 @@ from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader
+import hashlib
 import os
+import tempfile
+import uuid
 
 
 from dotenv import load_dotenv
+# load_dotenv() puts HF_TOKEN (if present in .env) into os.environ; it is optional.
 load_dotenv()
 
-os.environ['HF_TOKEN ']=os.getenv("HF_TOKEN")
-embeddings=HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+
+## Load the embedding model once per server process, not on every rerun
+@st.cache_resource
+def load_embeddings():
+    return HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+
+embeddings=load_embeddings()
+
+
+def build_vectorstore(uploaded_files):
+    documents=[]
+    for uploaded_file in uploaded_files:
+        # Each upload gets its own temp file, which is removed right after loading
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(uploaded_file.getvalue())
+            tmp_path=tmp.name
+        try:
+            docs=PyPDFLoader(tmp_path).load()
+        finally:
+            os.remove(tmp_path)
+        documents.extend(docs)
+
+    # Chunks sized to fit all-MiniLM-L6-v2's ~256-token input limit
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+    splits = text_splitter.split_documents(documents)
+    # Unique collection name so uploads never mix with older ones or other sessions
+    return Chroma.from_documents(
+        documents=splits,
+        embedding=embeddings,
+        collection_name=f"pdfs_{uuid.uuid4().hex}",
+    )
 
 
 ## set up Streamlit 
@@ -43,22 +76,16 @@ if api_key:
     uploaded_files=st.file_uploader("Choose A PDf file",type="pdf",accept_multiple_files=True)
     ## Process uploaded  PDF's
     if uploaded_files:
-        documents=[]
-        for uploaded_file in uploaded_files:
-            temppdf=f"./temp.pdf"
-            with open(temppdf,"wb") as file:
-                file.write(uploaded_file.getvalue())
-                file_name=uploaded_file.name
-
-            loader=PyPDFLoader(temppdf)
-            docs=loader.load()
-            documents.extend(docs)
-
-    # Split and create embeddings for the documents
-        text_splitters = RecursiveCharacterTextSplitter(chunk_size=5000, chunk_overlap=500)
-        splits = text_splitters.split_documents(documents)
-        vectorstore = Chroma.from_documents(documents=splits, embedding=embeddings)
-        retriever = vectorstore.as_retriever()    
+        # Rebuild the vector store only when the set of uploaded files changes
+        files_key=tuple(hashlib.sha256(f.getvalue()).hexdigest() for f in uploaded_files)
+        if st.session_state.get("files_key")!=files_key:
+            old_vectorstore=st.session_state.get("vectorstore")
+            if old_vectorstore is not None:
+                old_vectorstore.delete_collection()
+            with st.spinner("Processing PDFs..."):
+                st.session_state.vectorstore=build_vectorstore(uploaded_files)
+            st.session_state.files_key=files_key
+        retriever = st.session_state.vectorstore.as_retriever()
 
         contextualize_q_system_prompt=(
             "Given a chat history and the latest user question"
@@ -121,8 +148,10 @@ if api_key:
                     "configurable": {"session_id":session_id}
                 },  # constructs a key "abc123" in `store`.
             )
-            st.write(st.session_state.store)
             st.write("Assistant:", response['answer'])
-            st.write("Chat History:", session_history.messages)
+            st.write("Chat History:")
+            for message in session_history.messages:
+                role="You" if message.type=="human" else "Assistant"
+                st.write(f"**{role}:** {message.content}")
 else:
     st.warning("Please enter the GRoq API Key")

@@ -5,7 +5,7 @@ A Streamlit app that lets you upload one or more PDFs and ask questions about th
 ## Features
 
 - Upload multiple PDFs in the browser (no fixed folder)
-- Splits PDFs into chunks (5000 characters, 500 overlap)
+- Splits PDFs into chunks (1000 characters, 150 overlap)
 - Local embeddings with `all-MiniLM-L6-v2` (no embedding API key needed)
 - Vector store built with Chroma for each upload
 - History-aware retrieval: follow-up questions are reformulated using chat history
@@ -19,7 +19,7 @@ A Streamlit app that lets you upload one or more PDFs and ask questions about th
 Uploaded PDFs
      │
      ▼
-PyPDFLoader  ──►  RecursiveCharacterTextSplitter (5000 chars, 500 overlap)
+PyPDFLoader  ──►  RecursiveCharacterTextSplitter (1000 chars, 150 overlap)
                               │
                               ▼
               HuggingFaceEmbeddings (all-MiniLM-L6-v2)
@@ -52,7 +52,6 @@ PyPDFLoader  ──►  RecursiveCharacterTextSplitter (5000 chars, 500 overlap)
 ├── .gitignore          # Files excluded from git
 ├── README.md           # This file
 ├── .env                # Optional local config (not committed)
-├── temp.pdf            # Temporary file created at runtime (not committed)
 └── venv/               # Virtual environment (not committed)
 ```
 
@@ -149,8 +148,8 @@ The full list is in `requirements.txt`.
 |---|---|---|
 | LLM | `app.py` | `openai/gpt-oss-120b` (Groq) |
 | Embedding model | `app.py` | `all-MiniLM-L6-v2` |
-| Chunk size | `RecursiveCharacterTextSplitter` | 5000 characters |
-| Chunk overlap | `RecursiveCharacterTextSplitter` | 500 characters |
+| Chunk size | `RecursiveCharacterTextSplitter` | 1000 characters |
+| Chunk overlap | `RecursiveCharacterTextSplitter` | 150 characters |
 | Answer length | System prompt | Up to three sentences |
 | Groq API key | Text box in the app | Entered by the user at runtime |
 
@@ -171,36 +170,23 @@ The PDF may be a scanned image with no text layer. Scanned PDFs need OCR before 
 **Slow responses after each question**
 Each question calls the Groq model twice (once to rewrite the question, once to answer). `openai/gpt-oss-120b` is a reasoning model, so this can take several seconds.
 
-**Chat history display looks like raw Python objects**
-Replace the debug `st.write(...)` lines with a loop over `session_history.messages`, as shown in the app's code notes.
+**`OSError: [WinError 4551] An Application Control policy has blocked this file` (torch)**
+Windows Smart App Control / Application Control is blocking PyTorch's DLLs, which the embedding model needs. Allow the Python/torch files in Windows Security, or run the app in a venv where torch is permitted.
 
 **Old answers appear after uploading a new PDF**
-Each upload creates a new Chroma collection, but chat history is stored per Session ID. Change the Session ID to start a new conversation.
+Each new set of uploaded PDFs replaces the previous Chroma collection, but chat history is stored per Session ID. Change the Session ID to start a new conversation.
 
 ## Security notes
 
 - Never hardcode your Groq key in `app.py`. Enter it at runtime or read it from `.env`.
 - Never commit `.env` or any key. Keep it in `.gitignore`.
-- The uploaded PDFs are written to `temp.pdf` on disk while processing. Delete the file if it stays after you close the app.
-
-Suggested `.gitignore`:
-
-```
-.env
-venv/
-__pycache__/
-temp.pdf
-chroma/
-.chroma/
-.streamlit/secrets.toml
-```
+- Each uploaded PDF is written to a unique temporary file only while it is parsed, then deleted.
+- `.gitignore` already excludes `.env`, `venv/`, `.streamlit/secrets.toml` and runtime files.
 
 ## Roadmap
 
-- Clear the Chroma collection when a new PDF set is uploaded
 - Show page numbers and source chunks with each answer
 - Save chat history to disk so it survives restarts
-- Replace `temp.pdf` with an in-memory upload, so no file is written
 
 ## License
 
