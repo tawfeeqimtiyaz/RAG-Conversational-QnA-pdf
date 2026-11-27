@@ -90,16 +90,22 @@ if api_key:
         # Rebuild the vector store only when the set of uploaded files changes
         files_key=tuple(hashlib.sha256(f.getvalue()).hexdigest() for f in uploaded_files)
         if st.session_state.get("files_key")!=files_key:
-            old_vectorstore=st.session_state.get("vectorstore")
+            # Forget the old store BEFORE deleting it, so if this rebuild is interrupted
+            # (e.g. files changed mid-processing) the next rerun never deletes it twice
+            st.session_state.pop("files_key", None)
+            old_vectorstore=st.session_state.pop("vectorstore", None)
             if old_vectorstore is not None:
-                old_vectorstore.delete_collection()
+                try:
+                    old_vectorstore.delete_collection()
+                except ValueError:
+                    pass  # collection was already deleted
             with st.spinner("Processing PDFs..."):
                 vectorstore, skipped=build_vectorstore(uploaded_files)
             st.session_state.vectorstore=vectorstore
             st.session_state.skipped_files=skipped
             st.session_state.files_key=files_key
 
-        if st.session_state.skipped_files:
+        if st.session_state.get("skipped_files"):
             st.warning(
                 "No readable text found in: " + ", ".join(st.session_state.skipped_files)
                 + ". These look like scanned/image PDFs (or are protected/corrupted) and were skipped."
